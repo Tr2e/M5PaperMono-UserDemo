@@ -8,6 +8,7 @@
 #include <app_battery/app_battery.h>
 #include <app_brightness/app_brightness.h>
 #include <app_buzzer/app_buzzer.h>
+#include <app_calendar/app_calendar.h>
 #include <app_clock/app_clock.h>
 #include <app_imu/app_imu.h>
 #include <app_keyboard/app_keyboard.h>

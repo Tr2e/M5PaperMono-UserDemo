@@ -8,6 +8,10 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
 CONFIG_FREERTOS_HZ=1000
+# The calendar performs Wi-Fi and HTTP work from the app loop.  The ESP-IDF
+# default main task stack (3584 bytes) overflows once those client call frames
+# are active, so reserve a safe, explicit size for all app features.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

@@ -12,6 +12,7 @@ set(APP_SRCS
     "./apps/app_battery/app_battery.cpp"
     "./apps/app_brightness/app_brightness.cpp"
     "./apps/app_buzzer/app_buzzer.cpp"
+    "./apps/app_calendar/app_calendar.cpp"
     "./apps/app_clock/app_clock.cpp"
     "./apps/app_imu/app_imu.cpp"
     "./apps/app_keyboard/app_keyboard.cpp"
@@ -52,6 +53,6 @@ list(APPEND APP_EMBED_FILES
 list(REMOVE_DUPLICATES APP_EMBED_FILES)
 
 idf_component_register(SRCS "main.cpp" ${APP_SRCS}
-                    PRIV_REQUIRES espressif__arduino-esp32 M5GFX M5Unified mooncake nvs_flash esp_timer fatfs sdmmc m5stack__m5pm1 m5stack__m5ioe1 M5Unit-NFC M5UnitUnified M5Utility M5HAL Arduino_BMI270_BMM150 RadioLib LGFX_Fonts
+                    PRIV_REQUIRES espressif__arduino-esp32 M5GFX M5Unified mooncake nvs_flash esp_timer esp_http_client fatfs sdmmc m5stack__m5pm1 m5stack__m5ioe1 M5Unit-NFC M5UnitUnified M5Utility M5HAL Arduino_BMI270_BMM150 RadioLib LGFX_Fonts
                     INCLUDE_DIRS ${APP_INCLUDE_DIRS}
                     EMBED_FILES ${APP_EMBED_FILES})
