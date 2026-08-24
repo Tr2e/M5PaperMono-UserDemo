@@ -204,12 +204,10 @@ void Hal::flushDisplay(int32_t x, int32_t y, int32_t w, int32_t h)
 {
     const auto mode = display.getEpdMode();
     if (mode == m5gfx::epd_mode_t::epd_fastest) {
-        ++_local_refresh_count;
-        if (_local_refresh_count >= LOCAL_REFRESH_FAST_REFRESH_THRESHOLD) {
-            _local_refresh_count = 0;
-            flushDisplayFastOnce();
-            return;
-        }
+        // On PaperMono's SSD1677, Fastest is the only waveform that honors a
+        // dirty rectangle. Fast/Quality always drive the whole panel, so a
+        // partial caller must never be promoted to either mode automatically.
+        _local_refresh_count = 0;
     } else if (mode == m5gfx::epd_mode_t::epd_fast) {
         _local_refresh_count = 0;
         flushDisplayFastOnce();

@@ -5,11 +5,14 @@
  */
 #include "apps.h"
 
+#include <LGFX_Fonts.hpp>
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <algorithm>
 #include <array>
+#include <assets.h>
+#include <calendar_fonts.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -24,12 +27,61 @@ namespace {
 static constexpr const char* CALENDAR_TAG = "Calendar";
 
 static constexpr std::uint32_t WIFI_CONNECT_TIMEOUT_MS = 12000;
+static constexpr std::uint32_t ONLINE_RETRY_DELAY_MS = 2000;
+static constexpr std::uint8_t MAX_ONLINE_ATTEMPTS = 3;
+static constexpr std::uint32_t WEATHER_REFRESH_INTERVAL_MINUTES = 30;
 static constexpr int CALENDAR_ROTATION = 3;
 static constexpr int CLOCK_TIME_X = 261;
 static constexpr int CLOCK_TIME_Y = 548;
 static constexpr int CLOCK_TIME_W = 127;
 static constexpr int CLOCK_TIME_H = 68;
+// The header uses Montserrat at 72% scale. Keep the local refresh rectangle
+// large enough for its full ascender/descender range, without touching the
+// divider or the main calendar content.
+static constexpr int CALENDAR_DIVIDER_X = 220;
+static constexpr int CONTENT_RIGHT_X    = 258;
+static constexpr int CLOCK_STRIP_X = CONTENT_RIGHT_X;
+static constexpr int CLOCK_STRIP_Y = 20;
+static constexpr int CLOCK_STRIP_W = 86;
+static constexpr int CLOCK_STRIP_H = 52;
+// Give the e-paper waveform a small white border around glyphs. It clears
+// residual charge that otherwise shows up as a gray halo near changing digits.
+static constexpr int CLOCK_REFRESH_X = CLOCK_STRIP_X - 5;
+static constexpr int CLOCK_REFRESH_Y = CLOCK_STRIP_Y - 4;
+static constexpr int CLOCK_REFRESH_W = CLOCK_STRIP_W + 10;
+static constexpr int CLOCK_REFRESH_H = CLOCK_STRIP_H + 8;
+static constexpr int WEATHER_STRIP_X = CLOCK_STRIP_X + CLOCK_STRIP_W + 14;
+static constexpr int WEATHER_STRIP_Y = 20;
+static constexpr int WEATHER_STRIP_H = 52;
+static constexpr float HEADER_TEXT_SIZE = 0.72f;
+static constexpr float CLOCK_TEXT_SIZE  = 1.0f;
+static constexpr float DAY_TEXT_SIZE    = 1.45f;
+static constexpr float DATE_TEXT_SIZE   = 0.50f;
+static constexpr int YEAR_RING_X        = 180;
+static constexpr int YEAR_RING_Y        = 405;
+static constexpr int YEAR_RING_OUTER_R  = 28;
+static constexpr int YEAR_RING_INNER_R  = 23;
+static constexpr float YEAR_VALUE_SIZE  = 0.72f;
 
+// Right-column editorial layout for the daily quote.
+static constexpr int NOTE_AREA_X       = CONTENT_RIGHT_X;
+static constexpr int NOTE_AREA_Y       = 108;
+static constexpr int NOTE_AREA_H       = 340;
+static constexpr int NOTE_TITLE_Y      = 116;
+static constexpr int NOTE_TEXT_Y       = 154;
+static constexpr int NOTE_LINE_HEIGHT  = 34;
+static constexpr int NOTE_MAX_LINES    = 3;
+
+// Reuse the PAPER MONO mark embedded in the dashboard background rather than
+// approximating it with a different vector font. These are source-pixel
+// bounds in the 480x800 dashboard asset, rendered into the calendar header.
+static constexpr int HOME_LOGO_SRC_X = 202;
+static constexpr int HOME_LOGO_SRC_Y = 672;
+static constexpr int HOME_LOGO_X     = 36;
+static constexpr int HOME_LOGO_Y     = 24;
+static constexpr int HOME_LOGO_W     = 126;
+static constexpr int HOME_LOGO_H     = 56;
+static constexpr float HOME_LOGO_SCALE = 0.43f;
 // Same public IP-geolocation endpoint used by Stopwatch's Typhoon app.
 // It returns only the fields needed to turn an IP into an Open-Meteo query.
 static constexpr const char* IP_LOCATION_URL = "http://ip-api.com/json/?fields=status,lat,lon,city";
@@ -55,6 +107,30 @@ static int dateKey(const m5::rtc_date_t& date)
     return date.year * 10000 + date.month * 100 + date.date;
 }
 
+static bool isLeapYear(int year)
+{
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+static std::uint32_t calendarMinutes(int year, int month, int day, int hour, int minute)
+{
+    static constexpr int DAYS_BEFORE_MONTH[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+    std::uint32_t days = 0;
+    for (int value = 2000; value < year; ++value) {
+        days += isLeapYear(value) ? 366 : 365;
+    }
+    days += DAYS_BEFORE_MONTH[month - 1] + day - 1;
+    if (month > 2 && isLeapYear(year)) ++days;
+    return days * 24 * 60 + static_cast<std::uint32_t>(hour) * 60 + minute;
+}
+
+static std::uint32_t currentCalendarMinutes()
+{
+    const auto date_time = GetHAL().rtc.getDateTime();
+    return calendarMinutes(date_time.date.year, date_time.date.month, date_time.date.date, date_time.time.hours,
+                           date_time.time.minutes);
+}
+
 static int weekday(int year, int month, int day)
 {
     static constexpr int OFFSETS[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
@@ -67,6 +143,11 @@ static int dayOfYear(int year, int month, int day)
     static constexpr int DAYS_BEFORE_MONTH[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
     const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
     return DAYS_BEFORE_MONTH[month - 1] + day + (leap && month > 2 ? 1 : 0);
+}
+
+static int daysInYear(int year)
+{
+    return isLeapYear(year) ? 366 : 365;
 }
 
 static const char* weatherDescription(int code)
@@ -146,7 +227,12 @@ static bool httpGet(const char* url, String& body)
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     const bool ok = result == ESP_OK && status == 200 && buffer->size > 0;
-    if (ok) body = buffer->data;
+    if (ok) {
+        body = buffer->data;
+    } else {
+        ESP_LOGW(CALENDAR_TAG, "HTTP GET failed: result=%s status=%d bytes=%u url=%s", esp_err_to_name(result), status,
+                 static_cast<unsigned>(buffer->size), url);
+    }
     std::free(buffer);
     return ok;
 }
@@ -194,7 +280,16 @@ void AppCalendar::loadCachedData()
     _location_city = prefs.getString("city", "").c_str();
     _latitude = prefs.getFloat("lat", 0.0f);
     _longitude = prefs.getFloat("lon", 0.0f);
+    _weather_updated_minutes = prefs.getULong("weather_at", 0);
     prefs.end();
+
+    // Only weather strings with Montserrat's supported bullet separator are
+    // current. Earlier cache variants either had the old " C " unit or an
+    // unsupported middle dot, yet retained a valid 30-minute timestamp.
+    if (_weather.find("\xE2\x80\xA2") == std::string::npos) {
+        _weather_updated_minutes = 0;
+    }
+    _quote_needs_refresh = _quote.empty();
 }
 
 void AppCalendar::saveCachedData() const
@@ -208,6 +303,7 @@ void AppCalendar::saveCachedData() const
     prefs.putString("city", _location_city.c_str());
     prefs.putFloat("lat", _latitude);
     prefs.putFloat("lon", _longitude);
+    prefs.putULong("weather_at", _weather_updated_minutes);
     prefs.end();
 }
 
@@ -218,6 +314,77 @@ void AppCalendar::loadNetworkCredentials()
     _wifi_ssid = prefs.getString("ssid", "").c_str();
     _wifi_password = prefs.getString("pass", "").c_str();
     prefs.end();
+}
+
+void AppCalendar::queueTimeBusEvent(const TimeBusEvent& event)
+{
+    if (!event) return;
+    if (event.due(TimeBusPolicy::Every30Minutes)) _pending_tasks |= TaskWeather;
+    if (event.due(TimeBusPolicy::Daily)) _pending_tasks |= TaskDailyContent;
+    ESP_LOGI(CALENDAR_TAG, "time bus dispatch: 30m=%d 60m=%d daily=%d pending=0x%02x",
+             event.due(TimeBusPolicy::Every30Minutes), event.due(TimeBusPolicy::Every60Minutes),
+             event.due(TimeBusPolicy::Daily), _pending_tasks);
+}
+
+void AppCalendar::refreshDailyContent(const m5::rtc_datetime_t& date_time)
+{
+    const int ordinal = dayOfYear(date_time.date.year, date_time.date.month, date_time.date.date);
+    const auto& fallback = FALLBACK_QUOTES[(ordinal - 1) % FALLBACK_QUOTES.size()];
+    _date_key = dateKey(date_time.date);
+    _quote = fallback.text;
+    _quote_from = fallback.from;
+    _quote_needs_refresh = true;
+    _quote_dirty = false;
+    _weather_updated_minutes = 0;
+    _last_weather_attempt_ms = 0;
+    _has_drawn = false;
+    ESP_LOGI(CALENDAR_TAG, "daily task: %d, day %d/%d", _date_key, ordinal, daysInYear(date_time.date.year));
+}
+
+void AppCalendar::runScheduler(const m5::rtc_datetime_t& date_time)
+{
+    // Advance through immediate states in one frame; AwaitWeather yields until
+    // Wi-Fi completes so display/touch servicing remains responsive.
+    for (int transition = 0; transition < 3; ++transition) {
+        switch (_scheduler_state) {
+            case SchedulerState::Idle:
+                if (_pending_tasks & TaskDailyContent) {
+                    _scheduler_state = SchedulerState::RefreshDailyContent;
+                } else if (_pending_tasks & TaskWeather) {
+                    _scheduler_state = SchedulerState::StartWeather;
+                } else {
+                    return;
+                }
+                continue;
+
+            case SchedulerState::RefreshDailyContent:
+                refreshDailyContent(date_time);
+                _pending_tasks &= static_cast<std::uint8_t>(~TaskDailyContent);
+                _scheduler_state = SchedulerState::Idle;
+                return;
+
+            case SchedulerState::StartWeather:
+                _pending_tasks &= static_cast<std::uint8_t>(~TaskWeather);
+                beginOnlineRefresh();
+                _scheduler_state = _connecting ? SchedulerState::AwaitWeather : SchedulerState::CommitWeather;
+                if (_connecting) return;
+                continue;
+
+            case SchedulerState::AwaitWeather:
+                pollOnlineRefresh();
+                if (_connecting) return;
+                _scheduler_state = SchedulerState::CommitWeather;
+                continue;
+
+            case SchedulerState::CommitWeather:
+                if (_has_drawn && _quote_dirty) drawDailyNoteArea(true);
+                if (_has_drawn && _weather_dirty) drawWeatherStrip();
+                _quote_dirty = false;
+                _scheduler_state = SchedulerState::Idle;
+                return;
+
+        }
+    }
 }
 
 void AppCalendar::onRunning()
@@ -250,21 +417,14 @@ void AppCalendar::onRunning()
     }
 
     const auto date_time = GetHAL().rtc.getDateTime();
-    const int today = dateKey(date_time.date);
-    if (today != _date_key) {
-        const auto& fallback = FALLBACK_QUOTES[dayOfYear(date_time.date.year, date_time.date.month, date_time.date.date) % FALLBACK_QUOTES.size()];
-        _date_key = today;
-        _quote = fallback.text;
-        _quote_from = fallback.from;
-        _weather = "WEATHER UPDATING...";
-        _online_loaded = false;
-        _has_drawn = false;
+    queueTimeBusEvent(_time_bus.poll(date_time));
+    if (dateKey(date_time.date) != _date_key) _pending_tasks |= TaskDailyContent;
+    runScheduler(date_time);
+
+    if (!_has_drawn || GetHAL().isFullRedrawRequested()) {
+        drawCalendar(!_has_drawn);
     }
-
-    if (!_online_loaded && !_connecting) beginOnlineRefresh();
-    if (_connecting) pollOnlineRefresh();
-
-    if (!_has_drawn || GetHAL().isFullRedrawRequested()) drawCalendar(!_has_drawn);
+    if (_displayed_clock_minutes != currentCalendarMinutes()) drawClockStrip(true);
 }
 
 void AppCalendar::enterLandscape()
@@ -276,6 +436,15 @@ void AppCalendar::enterLandscape()
     _landscape = true;
     _wait_for_open_touch_release = true;
     _has_drawn = false;
+    _weather_dirty = false;
+    _quote_dirty = false;
+    _pending_tasks = 0;
+    _scheduler_state = SchedulerState::Idle;
+    const auto date_time = GetHAL().rtc.getDateTime();
+    _time_bus.reset();
+    _time_bus.prime(date_time);
+    if (dateKey(date_time.date) != _date_key) _pending_tasks |= TaskDailyContent;
+    if (isWeatherRefreshDue()) _pending_tasks |= TaskWeather;
     ESP_LOGI(CALENDAR_TAG, "opened from time tap; waiting for release");
 }
 
@@ -284,6 +453,8 @@ void AppCalendar::leaveLandscape()
     if (!_landscape) return;
     WiFi.disconnect(false, false);
     _connecting = false;
+    _online_attempt = 0;
+    _online_retry_at_ms = 0;
     _wait_for_open_touch_release = false;
     ESP_LOGI(CALENDAR_TAG, "returning to portrait dashboard");
     GetHAL().display.waitDisplay();
@@ -291,41 +462,105 @@ void AppCalendar::leaveLandscape()
     GetHAL().setUiModalActive(false);
     _landscape = false;
     _has_drawn = false;
+    _weather_dirty = false;
+    _quote_dirty = false;
+    _pending_tasks = 0;
+    _scheduler_state = SchedulerState::Idle;
+    _time_bus.reset();
     GetHAL().drawBackground(m5gfx::epd_mode_t::epd_quality, false);
     GetHAL().requestFullRedraw(m5gfx::epd_mode_t::epd_quality);
 }
 
 void AppCalendar::beginOnlineRefresh()
 {
-    _online_loaded = true;
+    _last_weather_attempt_ms = GetHAL().millis();
+    _online_attempt = 1;
+    _online_retry_at_ms = 0;
     loadNetworkCredentials();
-    if (_wifi_ssid.empty()) return;
+    if (_wifi_ssid.empty()) {
+        ESP_LOGW(CALENDAR_TAG, "weather refresh skipped: no saved Wi-Fi credentials; keeping last value");
+        return;
+    }
     WiFi.mode(WIFI_STA);
-    WiFi.begin(_wifi_ssid.c_str(), _wifi_password.empty() ? nullptr : _wifi_password.c_str());
+    WiFi.setAutoReconnect(true);
+    if (WiFi.status() != WL_CONNECTED) {
+        WiFi.begin(_wifi_ssid.c_str(), _wifi_password.empty() ? nullptr : _wifi_password.c_str());
+    }
     _connect_started_ms = GetHAL().millis();
     _connecting = true;
-    _weather = "LOCATING...";
-    _has_drawn = false;
+    ESP_LOGI(CALENDAR_TAG, "weather refresh attempt %u/%u started; current value preserved",
+             _online_attempt, MAX_ONLINE_ATTEMPTS);
 }
 
 void AppCalendar::pollOnlineRefresh()
 {
+    const std::uint32_t now = GetHAL().millis();
+    auto schedule_retry = [&](const char* reason) {
+        if (_online_attempt >= MAX_ONLINE_ATTEMPTS) return false;
+        ++_online_attempt;
+        _online_retry_at_ms = now + ONLINE_RETRY_DELAY_MS;
+        ESP_LOGW(CALENDAR_TAG, "weather refresh %s; retry %u/%u in %u ms", reason, _online_attempt,
+                 MAX_ONLINE_ATTEMPTS, static_cast<unsigned>(ONLINE_RETRY_DELAY_MS));
+        return true;
+    };
+
+    if (_online_retry_at_ms != 0) {
+        if (static_cast<std::int32_t>(now - _online_retry_at_ms) < 0) return;
+        _online_retry_at_ms = 0;
+        _connect_started_ms = now;
+        if (WiFi.status() != WL_CONNECTED) {
+            WiFi.begin(_wifi_ssid.c_str(), _wifi_password.empty() ? nullptr : _wifi_password.c_str());
+        }
+    }
+
     if (WiFi.status() != WL_CONNECTED) {
-        if (GetHAL().millis() - _connect_started_ms > WIFI_CONNECT_TIMEOUT_MS) {
+        if (now - _connect_started_ms > WIFI_CONNECT_TIMEOUT_MS) {
+            if (schedule_retry("Wi-Fi connect timed out")) return;
             _connecting = false;
-            _weather = "WEATHER OFFLINE";
-            _has_drawn = false;
+            ESP_LOGW(CALENDAR_TAG, "weather refresh abandoned after %u attempts; keeping last value",
+                     MAX_ONLINE_ATTEMPTS);
         }
         return;
     }
-    const bool location_ok = fetchIpLocation();
+
+    const bool location_ok = (_latitude != 0.0f || _longitude != 0.0f) || fetchIpLocation();
     const bool weather_ok = location_ok && fetchWeather();
-    const bool quote_ok = fetchQuote();
+    const bool quote_ok = _quote_needs_refresh && fetchQuote();
+
+    if (quote_ok) {
+        _quote_needs_refresh = false;
+        _quote_dirty = true;
+    }
+    if (!weather_ok && schedule_retry(location_ok ? "request failed" : "location failed")) {
+        if (quote_ok) saveCachedData();
+        return;
+    }
+
     _connecting = false;
-    if (!location_ok) _weather = "LOCATION UNAVAILABLE";
-    else if (!weather_ok) _weather = "WEATHER UNAVAILABLE";
-    if (location_ok || weather_ok || quote_ok) saveCachedData();
-    _has_drawn = false;
+    _online_retry_at_ms = 0;
+    if (weather_ok) {
+        markWeatherUpdated();
+        _weather_dirty = true;
+        ESP_LOGI(CALENDAR_TAG, "weather refresh succeeded on attempt %u", _online_attempt);
+    } else {
+        ESP_LOGW(CALENDAR_TAG, "weather refresh failed after %u attempts; keeping last value", _online_attempt);
+    }
+    // Never persist OFFLINE/UNAVAILABLE states. Only successful payloads may
+    // replace the last-known-good weather or quote cache.
+    if (weather_ok || quote_ok) saveCachedData();
+}
+
+bool AppCalendar::isWeatherRefreshDue() const
+{
+    if (_weather_updated_minutes == 0) return true;
+    const std::uint32_t now_minutes = currentCalendarMinutes();
+    return now_minutes < _weather_updated_minutes ||
+           now_minutes - _weather_updated_minutes >= WEATHER_REFRESH_INTERVAL_MINUTES;
+}
+
+void AppCalendar::markWeatherUpdated()
+{
+    _weather_updated_minutes = currentCalendarMinutes();
 }
 
 bool AppCalendar::fetchWeather()
@@ -343,10 +578,13 @@ bool AppCalendar::fetchWeather()
     const int current_start = body.indexOf("\"current\":{");
     if (body.isEmpty() || current_start < 0 || !jsonNumber(body, "temperature_2m", temperature, current_start) ||
         !jsonNumber(body, "weather_code", weather_code, current_start)) {
+        ESP_LOGW(CALENDAR_TAG, "weather response parse failed: bytes=%u current_offset=%d", static_cast<unsigned>(body.length()),
+                 current_start);
         return false;
     }
     char text[72] = {};
-    std::snprintf(text, sizeof(text), "%s  %.0f C  %s", _location_city.empty() ? "IP LOCATION" : _location_city.c_str(),
+    std::snprintf(text, sizeof(text), "%s \xE2\x80\xA2 %.0f\xC2\xB0" "C \xE2\x80\xA2 %s",
+                  _location_city.empty() ? "IP LOCATION" : _location_city.c_str(),
                   static_cast<double>(temperature), weatherDescription(static_cast<int>(weather_code)));
     _weather = text;
     return true;
@@ -356,10 +594,16 @@ bool AppCalendar::fetchIpLocation()
 {
     String body;
     if (!httpGet(IP_LOCATION_URL, body)) return false;
-    if (body.isEmpty() || jsonString(body, "status") != "success") return false;
+    if (body.isEmpty() || jsonString(body, "status") != "success") {
+        ESP_LOGW(CALENDAR_TAG, "IP location response was not successful");
+        return false;
+    }
     float latitude = 0;
     float longitude = 0;
-    if (!jsonNumber(body, "lat", latitude) || !jsonNumber(body, "lon", longitude)) return false;
+    if (!jsonNumber(body, "lat", latitude) || !jsonNumber(body, "lon", longitude)) {
+        ESP_LOGW(CALENDAR_TAG, "IP location response parse failed");
+        return false;
+    }
     if (latitude == 0.0f && longitude == 0.0f) return false;
     _latitude = latitude;
     _longitude = longitude;
@@ -389,52 +633,173 @@ void AppCalendar::drawCalendar(bool quality_refresh)
     const auto& date = date_time.date;
     const int width = GetHAL().display.width();
     const int height = GetHAL().display.height();
-    static constexpr const char* WEEKDAYS[] = {"SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"};
+    static constexpr const char* WEEKDAYS[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
     char date_text[32] = {};
-    char ordinal_text[32] = {};
+    char ordinal_text[40] = {};
+    char clock_text[12] = {};
     std::snprintf(date_text, sizeof(date_text), "%04d.%02d", date.year, date.month);
-    std::snprintf(ordinal_text, sizeof(ordinal_text), "DAY %03d", dayOfYear(date.year, date.month, date.date));
+    const int ordinal = dayOfYear(date.year, date.month, date.date);
+    const int total_days = daysInYear(date.year);
+    const float year_progress = static_cast<float>(ordinal) / total_days;
+    std::snprintf(ordinal_text, sizeof(ordinal_text), "DAY %03d", ordinal);
+    std::snprintf(clock_text, sizeof(clock_text), "%02d:%02d", date_time.time.hours, date_time.time.minutes);
 
     auto& display = GetHAL().display;
     display.setEpdMode(quality_refresh ? m5gfx::epd_mode_t::epd_quality : m5gfx::epd_mode_t::epd_fast);
     display.fillScreen(TFT_WHITE);
     display.setTextColor(TFT_BLACK, TFT_WHITE);
     display.drawFastHLine(34, 88, width - 68, TFT_BLACK);
-    display.drawFastVLine(286, 32, height - 64, TFT_BLACK);
+    display.drawFastVLine(CALENDAR_DIVIDER_X, 32, height - 64, TFT_BLACK);
+
+    const std::uint8_t* logo_start = GetHAL().isLiteModel() ? img_bg_lite_start : img_bg_start;
+    const std::uint8_t* logo_end   = GetHAL().isLiteModel() ? img_bg_lite_end : img_bg_end;
+    display.setClipRect(HOME_LOGO_X, HOME_LOGO_Y, HOME_LOGO_W, HOME_LOGO_H);
+    display.drawPng(logo_start, logo_end - logo_start, HOME_LOGO_X - static_cast<int>(HOME_LOGO_SRC_X * HOME_LOGO_SCALE),
+                    HOME_LOGO_Y - static_cast<int>(HOME_LOGO_SRC_Y * HOME_LOGO_SCALE), 0, 0, 0, 0, HOME_LOGO_SCALE,
+                    HOME_LOGO_SCALE);
+    display.clearClipRect();
 
     display.setTextDatum(top_left);
-    display.setFont(&fonts::FreeSansBold12pt7b);
-    display.drawString("PAPERMONO", 36, 34);
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.setTextSize(CLOCK_TEXT_SIZE);
+    display.drawString(clock_text, CLOCK_STRIP_X, 34);
+
     display.setTextDatum(top_right);
-    display.setFont(&fonts::FreeSansBold9pt7b);
-    display.drawString(_weather.empty() ? "WEATHER OFFLINE" : _weather.c_str(), width - 36, 39);
+    display.setTextSize(HEADER_TEXT_SIZE);
+    const int weather_strip_width = width - WEATHER_STRIP_X - 24;
+    display.setClipRect(WEATHER_STRIP_X, WEATHER_STRIP_Y, weather_strip_width, WEATHER_STRIP_H);
+    display.drawString(_weather.empty() ? "WEATHER OFFLINE" : _weather.c_str(), width - 36, 34);
+    display.clearClipRect();
+    display.setTextSize(1.0f);
 
     display.setTextDatum(top_left);
-    display.setFont(&fonts::FreeSansBold18pt7b);
-    display.drawString(date_text, 36, 120);
+    // Use Font7 like the day numeral, while retaining the previous visual size.
     display.setFont(&fonts::Font7);
+    display.setTextSize(DATE_TEXT_SIZE);
+    display.drawString(date_text, 36, 120);
+    display.setTextSize(1.0f);
     char day_text[8] = {};
     std::snprintf(day_text, sizeof(day_text), "%02d", date.date);
-    display.drawString(day_text, 35, 170);
+    display.setTextSize(DAY_TEXT_SIZE);
+    display.drawString(day_text, 35, 158);
+    display.setTextSize(1.0f);
     display.setFont(&fonts::FreeSansBold12pt7b);
-    display.drawString(WEEKDAYS[weekday(date.year, date.month, date.date)], 38, 326);
+    display.setTextSize(1.25f);
+    // Compensate the larger font's 2px M-glyph left bearing so its visible
+    // stroke aligns with the 1px D-glyph bearing on the DAY line below.
+    display.drawString(WEEKDAYS[weekday(date.year, date.month, date.date)], 37, 381);
+    display.setTextSize(1.0f);
     display.setFont(&fonts::FreeSansBold9pt7b);
-    display.drawString(ordinal_text, 38, 358);
+    display.drawString(ordinal_text, 38, 414);
 
-    display.setTextDatum(top_left);
-    display.setFont(&fonts::FreeSansBold12pt7b);
-    display.drawString("DAILY NOTE", 324, 120);
-    display.setFont(&fonts::efontCN_24_b);
-    drawWrappedText(display, _quote.empty() ? FALLBACK_QUOTES[0].text : _quote, 324, 165, width - 370, 40, 4);
-    display.setFont(&fonts::efontCN_24_b);
-    display.setTextDatum(bottom_right);
-    const std::string source = "— " + (_quote_from.empty() ? std::string("一言") : _quote_from);
-    display.drawString(source.c_str(), width - 38, height - 46);
+    // Compact annual progress: a quiet full-year track, elapsed arc, and the
+    // exact value in the center. It lives entirely inside the calendar column.
+    display.fillArc(YEAR_RING_X, YEAR_RING_Y, YEAR_RING_OUTER_R, YEAR_RING_INNER_R, 0.0f, 359.9f,
+                    TFT_DARKGREY);
+    display.fillArc(YEAR_RING_X, YEAR_RING_Y, YEAR_RING_OUTER_R, YEAR_RING_INNER_R, 270.0f,
+                    270.0f + year_progress * 360.0f, TFT_BLACK);
+    char progress_text[12] = {};
+    std::snprintf(progress_text, sizeof(progress_text), "%.1f%%", static_cast<double>(year_progress * 100.0f));
     display.setFont(&fonts::FreeSansBold9pt7b);
-    display.setTextDatum(bottom_left);
-    display.drawString("TAP ANYWHERE TO EXIT", 36, height - 42);
+    display.setTextSize(YEAR_VALUE_SIZE);
+    display.setTextDatum(middle_center);
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+    display.drawString(progress_text, YEAR_RING_X, YEAR_RING_Y);
+    display.setTextSize(1.0f);
+
+    drawDailyNoteArea(false);
 
     GetHAL().flushDisplay();
     display.waitDisplay();
     _has_drawn = true;
+    _weather_dirty = false;
+    _quote_dirty = false;
+    _displayed_clock_minutes = currentCalendarMinutes();
+}
+
+void AppCalendar::drawDailyNoteArea(bool local_refresh)
+{
+    auto& display = GetHAL().display;
+    const int width = display.width();
+    const int refresh_x = NOTE_AREA_X - 5;
+    const int refresh_w = width - refresh_x - 28;
+
+    if (local_refresh) {
+        display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+        display.fillRect(refresh_x, NOTE_AREA_Y, refresh_w, NOTE_AREA_H, TFT_WHITE);
+    }
+
+    // The year-grid experiment used transparent text so the cells could show
+    // through. With that background removed, restore opaque black-on-white
+    // rendering; it keeps the Chinese bitmap strokes solid on partial refresh.
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+    display.setTextDatum(top_left);
+    display.setFont(&calendar_fonts::MontserratSemiBold24);
+    display.drawString("DAILY NOTE", NOTE_AREA_X, NOTE_TITLE_Y);
+
+    display.setFont(&fonts::efontCN_24_b);
+    drawWrappedText(display, _quote.empty() ? FALLBACK_QUOTES[0].text : _quote, NOTE_AREA_X, NOTE_TEXT_Y,
+                    width - NOTE_AREA_X - 38, NOTE_LINE_HEIGHT, NOTE_MAX_LINES);
+
+    display.setTextDatum(bottom_right);
+    // Keep the ASCII separator used by the latest stable layout. The Chinese
+    // quote font does not contain the em dash and renders it as a missing-glyph box.
+    const std::string source = "- " + (_quote_from.empty() ? std::string("一言") : _quote_from);
+    display.drawString(source.c_str(), width - 38, display.height() - 46);
+
+    _quote_dirty = false;
+    if (local_refresh) {
+        GetHAL().flushDisplay(refresh_x, NOTE_AREA_Y, refresh_w, NOTE_AREA_H);
+        display.waitDisplay();
+    }
+}
+
+void AppCalendar::drawClockStrip(bool local_refresh)
+{
+    const auto date_time = GetHAL().rtc.getDateTime();
+    char clock_text[12] = {};
+    std::snprintf(clock_text, sizeof(clock_text), "%02d:%02d", date_time.time.hours, date_time.time.minutes);
+
+    auto& display = GetHAL().display;
+    if (local_refresh) {
+        // Fastest is the only SSD1677 waveform that remains a true local
+        // refresh. The padded white erase below clears the old glyph edge.
+        display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+        display.fillRect(CLOCK_REFRESH_X, CLOCK_REFRESH_Y, CLOCK_REFRESH_W, CLOCK_REFRESH_H, TFT_WHITE);
+    }
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+    display.setTextDatum(top_left);
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.setTextSize(CLOCK_TEXT_SIZE);
+    display.drawString(clock_text, CLOCK_STRIP_X, 34);
+    display.setTextSize(1.0f);
+
+    _displayed_clock_minutes = currentCalendarMinutes();
+    if (local_refresh) {
+        GetHAL().flushDisplay(CLOCK_REFRESH_X, CLOCK_REFRESH_Y, CLOCK_REFRESH_W, CLOCK_REFRESH_H);
+        display.waitDisplay();
+    }
+}
+
+void AppCalendar::drawWeatherStrip()
+{
+    auto& display = GetHAL().display;
+    const int width = display.width();
+    const int strip_width = width - WEATHER_STRIP_X - 24;
+    if (strip_width <= 0) return;
+
+    // Keep weather in the same true local-refresh mode as the clock.
+    display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+    display.fillRect(WEATHER_STRIP_X, WEATHER_STRIP_Y, strip_width, WEATHER_STRIP_H, TFT_WHITE);
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+    display.setTextDatum(top_right);
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.setTextSize(HEADER_TEXT_SIZE);
+    display.setClipRect(WEATHER_STRIP_X, WEATHER_STRIP_Y, strip_width, WEATHER_STRIP_H);
+    display.drawString(_weather.empty() ? "WEATHER OFFLINE" : _weather.c_str(), width - 36, 34);
+    display.clearClipRect();
+    display.setTextSize(1.0f);
+    GetHAL().flushDisplay(WEATHER_STRIP_X, WEATHER_STRIP_Y, strip_width, WEATHER_STRIP_H);
+    display.waitDisplay();
+    _weather_dirty = false;
 }

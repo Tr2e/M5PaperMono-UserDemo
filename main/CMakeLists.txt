@@ -1,4 +1,7 @@
 set(APP_SRCS
+    "./time_bus.cpp"
+    "./fonts/calendar_fonts.cpp"
+    "./fonts/calendar_lv_font_montserrat_semibold_24.c"
     "./hal/hal.cpp"
     "./hal/hal_board.cpp"
     "./hal/hal_buzzer.cpp"
@@ -29,6 +32,7 @@ set(APP_SRCS
 set(APP_INCLUDE_DIRS
     "."
     "./assets"
+    "./fonts"
     "./hal"
     "./hal/utils/image"
     "./apps"
