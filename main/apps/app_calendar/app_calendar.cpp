@@ -39,6 +39,10 @@ static constexpr int CLOCK_TIME_H = 68;
 // large enough for its full ascender/descender range, without touching the
 // divider or the main calendar content.
 static constexpr int CALENDAR_DIVIDER_X = 220;
+static constexpr int CALENDAR_OUTER_X = 36;
+static constexpr int CALENDAR_HEADER_DIVIDER_Y = 88;
+static constexpr int CALENDAR_DIVIDER_DOT_SIZE = 2;
+static constexpr int CALENDAR_DIVIDER_DOT_PITCH = 8;
 static constexpr int CONTENT_RIGHT_X    = 258;
 static constexpr int CLOCK_STRIP_X = CONTENT_RIGHT_X;
 static constexpr int CLOCK_STRIP_Y = 20;
@@ -57,7 +61,12 @@ static constexpr float HEADER_TEXT_SIZE = 0.72f;
 static constexpr float CLOCK_TEXT_SIZE  = 1.0f;
 static constexpr float DAY_TEXT_SIZE    = 1.45f;
 static constexpr float DATE_TEXT_SIZE   = 0.50f;
-static constexpr int YEAR_RING_X        = 180;
+// The 24px section-label row starts 20px below the header divider, mirroring
+// the year ring's 20px clearance from the vertical divider.
+static constexpr int SECTION_HEADER_BOTTOM_Y = 132;
+// Keep the ring on the same 20px inner grid used by the dashboard modules:
+// divider x=220, ring outer edge x=200.
+static constexpr int YEAR_RING_X        = 172;
 static constexpr int YEAR_RING_Y        = 405;
 static constexpr int YEAR_RING_OUTER_R  = 28;
 static constexpr int YEAR_RING_INNER_R  = 23;
@@ -67,10 +76,12 @@ static constexpr float YEAR_VALUE_SIZE  = 0.72f;
 static constexpr int NOTE_AREA_X       = CONTENT_RIGHT_X;
 static constexpr int NOTE_AREA_Y       = 108;
 static constexpr int NOTE_AREA_H       = 340;
-static constexpr int NOTE_TITLE_Y      = 116;
-static constexpr int NOTE_TEXT_Y       = 154;
+// Share the date numeral's y=158 top edge and render at the font's native
+// 24px size to avoid scaling artifacts on the e-paper panel.
+static constexpr int NOTE_TEXT_Y       = 158;
 static constexpr int NOTE_LINE_HEIGHT  = 34;
 static constexpr int NOTE_MAX_LINES    = 3;
+static constexpr float NOTE_BODY_TEXT_SIZE = 1.0f;
 
 // Reuse the PAPER MONO mark embedded in the dashboard background rather than
 // approximating it with a different vector font. These are source-pixel
@@ -648,8 +659,17 @@ void AppCalendar::drawCalendar(bool quality_refresh)
     display.setEpdMode(quality_refresh ? m5gfx::epd_mode_t::epd_quality : m5gfx::epd_mode_t::epd_fast);
     display.fillScreen(TFT_WHITE);
     display.setTextColor(TFT_BLACK, TFT_WHITE);
-    display.drawFastHLine(34, 88, width - 68, TFT_BLACK);
-    display.drawFastVLine(CALENDAR_DIVIDER_X, 32, height - 64, TFT_BLACK);
+    // Match the dashboard's perforated instrument-panel dividers. Square dots
+    // remain crisp on e-paper while the open rhythm keeps the reading column
+    // visually connected to the calendar instead of boxing it off. Both axes
+    // share the dot at (220, 88), avoiding a doubled or broken intersection.
+    for (int x = CALENDAR_OUTER_X; x < width - CALENDAR_OUTER_X; x += CALENDAR_DIVIDER_DOT_PITCH) {
+        display.fillRect(x, CALENDAR_HEADER_DIVIDER_Y, CALENDAR_DIVIDER_DOT_SIZE, CALENDAR_DIVIDER_DOT_SIZE,
+                         TFT_BLACK);
+    }
+    for (int y = 32; y < height - 32; y += CALENDAR_DIVIDER_DOT_PITCH) {
+        display.fillRect(CALENDAR_DIVIDER_X, y, CALENDAR_DIVIDER_DOT_SIZE, CALENDAR_DIVIDER_DOT_SIZE, TFT_BLACK);
+    }
 
     const std::uint8_t* logo_start = GetHAL().isLiteModel() ? img_bg_lite_start : img_bg_start;
     const std::uint8_t* logo_end   = GetHAL().isLiteModel() ? img_bg_lite_end : img_bg_end;
@@ -672,12 +692,14 @@ void AppCalendar::drawCalendar(bool quality_refresh)
     display.clearClipRect();
     display.setTextSize(1.0f);
 
-    display.setTextDatum(top_left);
     // Use Font7 like the day numeral, while retaining the previous visual size.
+    // The month label and DAILY NOTE share an explicit optical row bottom.
+    display.setTextDatum(bottom_left);
     display.setFont(&fonts::Font7);
     display.setTextSize(DATE_TEXT_SIZE);
-    display.drawString(date_text, 36, 120);
+    display.drawString(date_text, 36, SECTION_HEADER_BOTTOM_Y);
     display.setTextSize(1.0f);
+    display.setTextDatum(top_left);
     char day_text[8] = {};
     std::snprintf(day_text, sizeof(day_text), "%02d", date.date);
     display.setTextSize(DAY_TEXT_SIZE);
@@ -733,13 +755,17 @@ void AppCalendar::drawDailyNoteArea(bool local_refresh)
     // through. With that background removed, restore opaque black-on-white
     // rendering; it keeps the Chinese bitmap strokes solid on partial refresh.
     display.setTextColor(TFT_BLACK, TFT_WHITE);
-    display.setTextDatum(top_left);
+    display.setTextDatum(bottom_left);
     display.setFont(&calendar_fonts::MontserratSemiBold24);
-    display.drawString("DAILY NOTE", NOTE_AREA_X, NOTE_TITLE_Y);
+    display.setTextSize(1.0f);
+    display.drawString("DAILY NOTE", NOTE_AREA_X, SECTION_HEADER_BOTTOM_Y);
 
+    display.setTextDatum(top_left);
     display.setFont(&fonts::efontCN_24_b);
+    display.setTextSize(NOTE_BODY_TEXT_SIZE);
     drawWrappedText(display, _quote.empty() ? FALLBACK_QUOTES[0].text : _quote, NOTE_AREA_X, NOTE_TEXT_Y,
                     width - NOTE_AREA_X - 38, NOTE_LINE_HEIGHT, NOTE_MAX_LINES);
+    display.setTextSize(1.0f);
 
     display.setTextDatum(bottom_right);
     // Keep the ASCII separator used by the latest stable layout. The Chinese
