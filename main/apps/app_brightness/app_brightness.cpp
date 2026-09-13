@@ -154,16 +154,14 @@ void AppBrightness::onOpen()
 
 void AppBrightness::onRunning()
 {
-    if (GetHAL().isUiModalActive()) {
-        _has_drawn = false;
-        return;
-    }
-
+    const bool modal = GetHAL().isUiModalActive();
     bool changed = false;
 
-    const bool touch_plus =
-        ENABLE_TOUCH_CONTROL && GetHAL().wasTouchClickedArea(TOUCH_PLUS_X, TOUCH_PLUS_Y, TOUCH_PLUS_W, TOUCH_PLUS_H);
-    const bool touch_minus = ENABLE_TOUCH_CONTROL &&
+    // Hardware brightness keys work across pages. The dashboard touch targets
+    // and value widget remain hidden while a modal page owns the display.
+    const bool touch_plus = !modal && ENABLE_TOUCH_CONTROL &&
+                            GetHAL().wasTouchClickedArea(TOUCH_PLUS_X, TOUCH_PLUS_Y, TOUCH_PLUS_W, TOUCH_PLUS_H);
+    const bool touch_minus = !modal && ENABLE_TOUCH_CONTROL &&
                              GetHAL().wasTouchClickedArea(TOUCH_MINUS_X, TOUCH_MINUS_Y, TOUCH_MINUS_W, TOUCH_MINUS_H);
     const bool increase_requested = M5.BtnA.wasPressed() || touch_plus;
     const bool decrease_requested = M5.BtnB.wasPressed() || touch_minus;
@@ -193,7 +191,12 @@ void AppBrightness::onRunning()
     if (changed) {
         applyBrightness();
         saveBrightnessPercent(_brightness_percent);
-        GetHAL().requestRefresh();
+        if (!modal) GetHAL().requestRefresh();
+    }
+
+    if (modal) {
+        _has_drawn = false;
+        return;
     }
 
     if (changed || !_has_drawn || GetHAL().isFullRedrawRequested()) {

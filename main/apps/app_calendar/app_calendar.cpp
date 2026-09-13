@@ -30,7 +30,12 @@ static constexpr std::uint32_t WIFI_CONNECT_TIMEOUT_MS = 12000;
 static constexpr std::uint32_t ONLINE_RETRY_DELAY_MS = 2000;
 static constexpr std::uint8_t MAX_ONLINE_ATTEMPTS = 3;
 static constexpr std::uint32_t WEATHER_REFRESH_INTERVAL_MINUTES = 30;
-static constexpr int CALENDAR_ROTATION = 3;
+static constexpr int CALENDAR_LANDSCAPE_ROTATION = 3;
+static constexpr int CALENDAR_PORTRAIT_ROTATION = 0;
+static constexpr std::uint32_t ORIENTATION_SAMPLE_INTERVAL_MS = 120;
+static constexpr std::uint32_t ORIENTATION_SETTLE_MS = 650;
+static constexpr float ORIENTATION_MIN_GRAVITY_G = 0.55f;
+static constexpr float ORIENTATION_AXIS_MARGIN_G = 0.18f;
 static constexpr int CLOCK_TIME_X = 261;
 static constexpr int CLOCK_TIME_Y = 548;
 static constexpr int CLOCK_TIME_W = 127;
@@ -59,24 +64,49 @@ static constexpr int WEATHER_STRIP_Y = 20;
 static constexpr int WEATHER_STRIP_H = 52;
 static constexpr float HEADER_TEXT_SIZE = 0.72f;
 static constexpr float CLOCK_TEXT_SIZE  = 1.0f;
-static constexpr float DAY_TEXT_SIZE    = 1.45f;
-static constexpr float DATE_TEXT_SIZE   = 0.50f;
-// The 24px section-label row starts 20px below the header divider, mirroring
-// the year ring's 20px clearance from the vertical divider.
+// The daily-note label starts 20px below the header divider.
 static constexpr int SECTION_HEADER_BOTTOM_Y = 132;
-// Keep the ring on the same 20px inner grid used by the dashboard modules:
-// divider x=220, ring outer edge x=200.
-static constexpr int YEAR_RING_X        = 172;
-static constexpr int YEAR_RING_Y        = 405;
+static constexpr int DATE_COLUMN_X = 36;
+static constexpr int DATE_COLUMN_RIGHT_X = CALENDAR_DIVIDER_X - 16;
+static constexpr int DATE_YEAR_Y = 134;
+static constexpr int DATE_VALUE_Y = 173;
+static constexpr int DATE_WEEKDAY_Y = 244;
+// Align the ring's left edge with the date column and put DAY to its right.
 static constexpr int YEAR_RING_OUTER_R  = 28;
 static constexpr int YEAR_RING_INNER_R  = 23;
+static constexpr int YEAR_RING_X        = DATE_COLUMN_X + YEAR_RING_OUTER_R;
+static constexpr int YEAR_RING_Y        = 405;
 static constexpr float YEAR_VALUE_SIZE  = 0.72f;
+static constexpr int DATE_ORDINAL_X = YEAR_RING_X + YEAR_RING_OUTER_R + 12;
+
+static constexpr int PORTRAIT_HEADER_DIVIDER_Y = 112;
+static constexpr int PORTRAIT_YEAR_Y = 150;
+static constexpr int PORTRAIT_DATE_Y = 190;
+static constexpr float PORTRAIT_DATE_TEXT_SIZE = 1.60f;
+// The weekday and the right-aligned progress group share one vertical center.
+static constexpr int PORTRAIT_WEEKDAY_PROGRESS_Y = 346;
+static constexpr int PORTRAIT_RING_OUTER_R = 24;
+static constexpr int PORTRAIT_RING_INNER_R = 20;
+static constexpr int PORTRAIT_RING_LABEL_GAP = 12;
+static constexpr float PORTRAIT_RING_VALUE_SIZE = 0.62f;
+static constexpr int PORTRAIT_NOTE_DIVIDER_Y = 402;
+static constexpr int PORTRAIT_NOTE_AREA_Y = 416;
+static constexpr int PORTRAIT_NOTE_AREA_H = 364;
+static constexpr int PORTRAIT_NOTE_HEADER_Y = 448;
+static constexpr int PORTRAIT_WEATHER_X = CALENDAR_OUTER_X;
+static constexpr int PORTRAIT_WEATHER_Y = 20;
+static constexpr int PORTRAIT_WEATHER_W = 262;
+static constexpr int PORTRAIT_WEATHER_H = 40;
+static constexpr int PORTRAIT_WEATHER_TEXT_Y = 25;
+static constexpr int PORTRAIT_CLOCK_Y = 61;
+static constexpr int PORTRAIT_CLOCK_H = 40;
+static constexpr int PORTRAIT_CLOCK_TEXT_Y = 66;
 
 // Right-column editorial layout for the daily quote.
 static constexpr int NOTE_AREA_X       = CONTENT_RIGHT_X;
 static constexpr int NOTE_AREA_Y       = 108;
 static constexpr int NOTE_AREA_H       = 340;
-// Share the date numeral's y=158 top edge and render at the font's native
+// Align the daily note with the date column's content, using the font's native
 // 24px size to avoid scaling artifacts on the e-paper panel.
 static constexpr int NOTE_TEXT_Y       = 158;
 static constexpr int NOTE_LINE_HEIGHT  = 34;
@@ -93,6 +123,7 @@ static constexpr int HOME_LOGO_Y     = 24;
 static constexpr int HOME_LOGO_W     = 126;
 static constexpr int HOME_LOGO_H     = 56;
 static constexpr float HOME_LOGO_SCALE = 0.43f;
+static constexpr std::uint32_t BUTTON1_EXIT_HOLD_MS = 1000;
 // Same public IP-geolocation endpoint used by Stopwatch's Typhoon app.
 // It returns only the fields needed to turn an IP into an Open-Meteo query.
 static constexpr const char* IP_LOCATION_URL = "http://ip-api.com/json/?fields=status,lat,lon,city";
@@ -112,6 +143,9 @@ static constexpr std::array<DailyQuote, 7> FALLBACK_QUOTES = {{
     {"行到水穷处，坐看云起时。", "王维"},
     {"且将新火试新茶，诗酒趁年华。", "苏轼"},
 }};
+static constexpr const char* WEEKDAYS[] = {
+    "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY",
+};
 
 static int dateKey(const m5::rtc_date_t& date)
 {
@@ -248,8 +282,8 @@ static bool httpGet(const char* url, String& body)
     return ok;
 }
 
-static void drawWrappedText(M5GFX& display, const std::string& text, int x, int y, int max_width, int line_height,
-                            int max_lines)
+static int drawWrappedText(M5GFX& display, const std::string& text, int x, int y, int max_width, int line_height,
+                           int max_lines, bool draw = true)
 {
     std::string line;
     int line_index = 0;
@@ -258,7 +292,7 @@ static void drawWrappedText(M5GFX& display, const std::string& text, int x, int 
         const std::size_t char_len = first < 0x80 ? 1 : (first < 0xE0 ? 2 : (first < 0xF0 ? 3 : 4));
         const std::string next = text.substr(offset, char_len);
         if (!line.empty() && display.textWidth((line + next).c_str()) > max_width) {
-            display.drawString(line.c_str(), x, y + line_index * line_height);
+            if (draw) display.drawString(line.c_str(), x, y + line_index * line_height);
             line.clear();
             ++line_index;
         }
@@ -266,8 +300,9 @@ static void drawWrappedText(M5GFX& display, const std::string& text, int x, int 
         offset += char_len;
     }
     if (!line.empty() && line_index < max_lines) {
-        display.drawString(line.c_str(), x, y + line_index * line_height);
+        if (draw) display.drawString(line.c_str(), x, y + line_index * line_height);
     }
+    return line_index + (!line.empty() && line_index < max_lines ? 1 : 0);
 }
 
 } // namespace
@@ -400,10 +435,10 @@ void AppCalendar::runScheduler(const m5::rtc_datetime_t& date_time)
 
 void AppCalendar::onRunning()
 {
-    if (!_landscape) {
+    if (!_page_open) {
         if (!GetHAL().isUiModalActive() &&
             GetHAL().wasTouchClickedArea(CLOCK_TIME_X, CLOCK_TIME_Y, CLOCK_TIME_W, CLOCK_TIME_H)) {
-            enterLandscape();
+            enterCalendar();
         }
         return;
     }
@@ -418,12 +453,33 @@ void AppCalendar::onRunning()
         return;
     }
 
-    // The day page is intentionally a read-only glance view. Any later tap
-    // returns to the portrait dashboard, so no pose detection is needed.
+    if (_view_mode == ViewMode::PhotoTransfer) {
+        if (!M5.BtnA.isPressed()) {
+            _button1_exit_handled = false;
+        } else if (!_button1_exit_handled && M5.BtnA.pressedFor(BUTTON1_EXIT_HOLD_MS)) {
+            _button1_exit_handled = true;
+            ESP_LOGI(CALENDAR_TAG, "photo transfer: button 1 long press; returning home");
+            leaveCalendar();
+        }
+        return;
+    }
+
+    updateOrientation();
+    if (_wait_for_open_touch_release) return;
+
+    const int logo_x = _orientation == Orientation::Portrait
+                           ? GetHAL().display.width() - CALENDAR_OUTER_X - HOME_LOGO_W
+                           : HOME_LOGO_X;
+    if (GetHAL().wasTouchClickedArea(logo_x, HOME_LOGO_Y, HOME_LOGO_W, HOME_LOGO_H)) {
+        enterPhotoTransfer();
+        return;
+    }
+
+    // Any tap outside the logo returns to the dashboard in its native portrait orientation.
     if (GetHAL().wasTouchClickedArea(0, 0, GetHAL().display.width(), GetHAL().display.height())) {
         const auto point = M5.Touch.getTouchPointRaw();
         ESP_LOGI(CALENDAR_TAG, "dismiss tap: x=%d y=%d", point.x, point.y);
-        leaveLandscape();
+        leaveCalendar();
         return;
     }
 
@@ -438,14 +494,21 @@ void AppCalendar::onRunning()
     if (_displayed_clock_minutes != currentCalendarMinutes()) drawClockStrip(true);
 }
 
-void AppCalendar::enterLandscape()
+void AppCalendar::enterCalendar()
 {
     if (GetHAL().isUiModalActive()) return;
     GetHAL().display.waitDisplay();
-    GetHAL().display.setRotation(CALENDAR_ROTATION);
+    _orientation = senseOrientation();
+    if (_orientation == Orientation::Unknown) _orientation = Orientation::Landscape;
+    GetHAL().display.setRotation(_orientation == Orientation::Portrait ? CALENDAR_PORTRAIT_ROTATION
+                                                                       : CALENDAR_LANDSCAPE_ROTATION);
     GetHAL().setUiModalActive(true);
-    _landscape = true;
+    _page_open = true;
+    _orientation_candidate = Orientation::Unknown;
+    _last_orientation_sample_ms = GetHAL().millis();
+    _view_mode = ViewMode::Calendar;
     _wait_for_open_touch_release = true;
+    _button1_exit_handled = false;
     _has_drawn = false;
     _weather_dirty = false;
     _quote_dirty = false;
@@ -456,22 +519,87 @@ void AppCalendar::enterLandscape()
     _time_bus.prime(date_time);
     if (dateKey(date_time.date) != _date_key) _pending_tasks |= TaskDailyContent;
     if (isWeatherRefreshDue()) _pending_tasks |= TaskWeather;
-    ESP_LOGI(CALENDAR_TAG, "opened from time tap; waiting for release");
+    ESP_LOGI(CALENDAR_TAG, "opened from time tap in %s; waiting for release",
+             _orientation == Orientation::Portrait ? "portrait" : "landscape");
 }
 
-void AppCalendar::leaveLandscape()
+AppCalendar::Orientation AppCalendar::senseOrientation()
 {
-    if (!_landscape) return;
+    auto& imu = GetHAL().imu;
+    if (!imu.isEnabled()) return Orientation::Unknown;
+
+    imu.update();
+    const auto data = imu.getImuData();
+    const float x = std::fabs(data.accel.x);
+    const float y = std::fabs(data.accel.y);
+    if (!std::isfinite(x) || !std::isfinite(y) || std::max(x, y) < ORIENTATION_MIN_GRAVITY_G ||
+        std::fabs(x - y) < ORIENTATION_AXIS_MARGIN_G) {
+        return Orientation::Unknown;
+    }
+    // PaperMono's IMU axes are rotated relative to the display's native axes:
+    // the stronger X component corresponds to an upright portrait hold.
+    return x > y ? Orientation::Portrait : Orientation::Landscape;
+}
+
+void AppCalendar::updateOrientation()
+{
+    const std::uint32_t now = GetHAL().millis();
+    if (now - _last_orientation_sample_ms < ORIENTATION_SAMPLE_INTERVAL_MS) return;
+    _last_orientation_sample_ms = now;
+
+    const Orientation sensed = senseOrientation();
+    if (sensed == Orientation::Unknown || sensed == _orientation) {
+        _orientation_candidate = Orientation::Unknown;
+        return;
+    }
+    if (sensed != _orientation_candidate) {
+        _orientation_candidate = sensed;
+        _orientation_candidate_since_ms = now;
+        return;
+    }
+    if (now - _orientation_candidate_since_ms < ORIENTATION_SETTLE_MS) return;
+
+    GetHAL().display.waitDisplay();
+    GetHAL().display.setRotation(sensed == Orientation::Portrait ? CALENDAR_PORTRAIT_ROTATION
+                                                                 : CALENDAR_LANDSCAPE_ROTATION);
+    _orientation = sensed;
+    _orientation_candidate = Orientation::Unknown;
+    _wait_for_open_touch_release = GetHAL().isTouchPressed();
+    _has_drawn = false;
+    ESP_LOGI(CALENDAR_TAG, "IMU orientation: %s", sensed == Orientation::Portrait ? "portrait" : "landscape");
+}
+
+void AppCalendar::enterPhotoTransfer()
+{
+    if (!_page_open || _view_mode == ViewMode::PhotoTransfer) return;
+
+    if (_orientation == Orientation::Portrait) {
+        GetHAL().display.waitDisplay();
+        GetHAL().display.setRotation(CALENDAR_LANDSCAPE_ROTATION);
+    }
+    _view_mode = ViewMode::PhotoTransfer;
+    _has_drawn = false;
+    _button1_exit_handled = false;
+    ESP_LOGI(CALENDAR_TAG, "opened photo transfer from logo tap");
+    drawPhotoTransfer(true);
+}
+
+void AppCalendar::leaveCalendar()
+{
+    if (!_page_open) return;
     WiFi.disconnect(false, false);
     _connecting = false;
     _online_attempt = 0;
     _online_retry_at_ms = 0;
     _wait_for_open_touch_release = false;
+    _button1_exit_handled = false;
     ESP_LOGI(CALENDAR_TAG, "returning to portrait dashboard");
     GetHAL().display.waitDisplay();
     GetHAL().display.setRotation(0);
     GetHAL().setUiModalActive(false);
-    _landscape = false;
+    _page_open = false;
+    _orientation_candidate = Orientation::Unknown;
+    _view_mode = ViewMode::Calendar;
     _has_drawn = false;
     _weather_dirty = false;
     _quote_dirty = false;
@@ -640,15 +768,21 @@ bool AppCalendar::fetchQuote()
 
 void AppCalendar::drawCalendar(bool quality_refresh)
 {
+    if (_orientation == Orientation::Portrait) {
+        drawCalendarPortrait(quality_refresh);
+        return;
+    }
+
     const auto date_time = GetHAL().rtc.getDateTime();
     const auto& date = date_time.date;
     const int width = GetHAL().display.width();
     const int height = GetHAL().display.height();
-    static constexpr const char* WEEKDAYS[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
-    char date_text[32] = {};
+    char year_text[8] = {};
+    char date_text[16] = {};
     char ordinal_text[40] = {};
     char clock_text[12] = {};
-    std::snprintf(date_text, sizeof(date_text), "%04d.%02d", date.year, date.month);
+    std::snprintf(year_text, sizeof(year_text), "%04d", date.year);
+    std::snprintf(date_text, sizeof(date_text), "%02d / %02d", date.month, date.date);
     const int ordinal = dayOfYear(date.year, date.month, date.date);
     const int total_days = daysInYear(date.year);
     const float year_progress = static_cast<float>(ordinal) / total_days;
@@ -692,27 +826,41 @@ void AppCalendar::drawCalendar(bool quality_refresh)
     display.clearClipRect();
     display.setTextSize(1.0f);
 
-    // Use Font7 like the day numeral, while retaining the previous visual size.
-    // The month label and DAILY NOTE share an explicit optical row bottom.
-    display.setTextDatum(bottom_left);
-    display.setFont(&fonts::Font7);
-    display.setTextSize(DATE_TEXT_SIZE);
-    display.drawString(date_text, 36, SECTION_HEADER_BOTTOM_Y);
-    display.setTextSize(1.0f);
+    // Keep the date as the focal point and give the year and weekday their own
+    // quieter rows. Native Montserrat sizes stay crisp on the e-paper panel.
     display.setTextDatum(top_left);
-    char day_text[8] = {};
-    std::snprintf(day_text, sizeof(day_text), "%02d", date.date);
-    display.setTextSize(DAY_TEXT_SIZE);
-    display.drawString(day_text, 35, 158);
+    display.setFont(&fonts::lvFontMontserrat22);
+    display.drawString(year_text, DATE_COLUMN_X, DATE_YEAR_Y);
+
+    display.setFont(&fonts::lvFontMontserrat48);
+    const int date_value_width = display.textWidth(date_text);
+    const int date_available_width = DATE_COLUMN_RIGHT_X - DATE_COLUMN_X;
+    if (date_value_width > date_available_width) {
+        display.setTextSize(static_cast<float>(date_available_width) / date_value_width);
+    }
+    display.drawString(date_text, DATE_COLUMN_X, DATE_VALUE_Y);
     display.setTextSize(1.0f);
-    display.setFont(&fonts::FreeSansBold12pt7b);
-    display.setTextSize(1.25f);
-    // Compensate the larger font's 2px M-glyph left bearing so its visible
-    // stroke aligns with the 1px D-glyph bearing on the DAY line below.
-    display.drawString(WEEKDAYS[weekday(date.year, date.month, date.date)], 37, 381);
+
+    display.setFont(&fonts::lvFontMontserrat24);
+    const char* weekday_text = WEEKDAYS[weekday(date.year, date.month, date.date)];
+    const int weekday_width = display.textWidth(weekday_text);
+    if (weekday_width > date_available_width) {
+        display.setTextSize(static_cast<float>(date_available_width) / weekday_width);
+    }
+    display.drawString(weekday_text, DATE_COLUMN_X, DATE_WEEKDAY_Y);
     display.setTextSize(1.0f);
-    display.setFont(&fonts::FreeSansBold9pt7b);
-    display.drawString(ordinal_text, 38, 414);
+
+    // Center the day-of-year label on the progress ring's horizontal axis.
+    // Keep a clear gap after the ring and fit the label before the divider.
+    display.setFont(&fonts::lvFontMontserrat24);
+    const int ordinal_width = display.textWidth(ordinal_text);
+    const int ordinal_available_width = DATE_COLUMN_RIGHT_X - DATE_ORDINAL_X;
+    if (ordinal_width > ordinal_available_width) {
+        display.setTextSize(static_cast<float>(ordinal_available_width) / ordinal_width);
+    }
+    display.setTextDatum(middle_left);
+    display.drawString(ordinal_text, DATE_ORDINAL_X, YEAR_RING_Y);
+    display.setTextSize(1.0f);
 
     // Compact annual progress: a quiet full-year track, elapsed arc, and the
     // exact value in the center. It lives entirely inside the calendar column.
@@ -739,16 +887,162 @@ void AppCalendar::drawCalendar(bool quality_refresh)
     _displayed_clock_minutes = currentCalendarMinutes();
 }
 
+void AppCalendar::drawCalendarPortrait(bool quality_refresh)
+{
+    const auto date_time = GetHAL().rtc.getDateTime();
+    const auto& date = date_time.date;
+    const int ordinal = dayOfYear(date.year, date.month, date.date);
+    const float year_progress = static_cast<float>(ordinal) / daysInYear(date.year);
+    char year_text[8] = {};
+    char date_text[16] = {};
+    char ordinal_text[40] = {};
+    char clock_text[12] = {};
+    char progress_text[12] = {};
+    std::snprintf(year_text, sizeof(year_text), "%04d", date.year);
+    std::snprintf(date_text, sizeof(date_text), "%02d / %02d", date.month, date.date);
+    std::snprintf(ordinal_text, sizeof(ordinal_text), "DAY %03d", ordinal);
+    std::snprintf(clock_text, sizeof(clock_text), "%02d:%02d", date_time.time.hours, date_time.time.minutes);
+    std::snprintf(progress_text, sizeof(progress_text), "%.1f%%", static_cast<double>(year_progress * 100.0f));
+
+    auto& display = GetHAL().display;
+    const int width = display.width();
+    display.setEpdMode(quality_refresh ? m5gfx::epd_mode_t::epd_quality : m5gfx::epd_mode_t::epd_fast);
+    display.fillScreen(TFT_WHITE);
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+    // Match the landscape page's open edges and 36px content grid.
+    for (int x = CALENDAR_OUTER_X; x < width - CALENDAR_OUTER_X; x += CALENDAR_DIVIDER_DOT_PITCH) {
+        display.fillRect(x, PORTRAIT_HEADER_DIVIDER_Y, CALENDAR_DIVIDER_DOT_SIZE, CALENDAR_DIVIDER_DOT_SIZE,
+                         TFT_BLACK);
+        display.fillRect(x, PORTRAIT_NOTE_DIVIDER_Y, CALENDAR_DIVIDER_DOT_SIZE, CALENDAR_DIVIDER_DOT_SIZE,
+                         TFT_BLACK);
+    }
+
+    const std::uint8_t* logo_start = GetHAL().isLiteModel() ? img_bg_lite_start : img_bg_start;
+    const std::uint8_t* logo_end = GetHAL().isLiteModel() ? img_bg_lite_end : img_bg_end;
+    const int logo_x = width - CALENDAR_OUTER_X - HOME_LOGO_W;
+    display.setClipRect(logo_x, HOME_LOGO_Y, HOME_LOGO_W, HOME_LOGO_H);
+    display.drawPng(logo_start, logo_end - logo_start, logo_x - static_cast<int>(HOME_LOGO_SRC_X * HOME_LOGO_SCALE),
+                    HOME_LOGO_Y - static_cast<int>(HOME_LOGO_SRC_Y * HOME_LOGO_SCALE), 0, 0, 0, 0, HOME_LOGO_SCALE,
+                    HOME_LOGO_SCALE);
+    display.clearClipRect();
+
+    display.setTextDatum(top_left);
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.setTextSize(HEADER_TEXT_SIZE);
+    const char* weather_text = _weather.empty() ? "WEATHER OFFLINE" : _weather.c_str();
+    const int weather_width = display.textWidth(weather_text);
+    if (weather_width > PORTRAIT_WEATHER_W) {
+        display.setTextSize(HEADER_TEXT_SIZE * PORTRAIT_WEATHER_W / weather_width);
+    }
+    display.setClipRect(PORTRAIT_WEATHER_X, PORTRAIT_WEATHER_Y, PORTRAIT_WEATHER_W, PORTRAIT_WEATHER_H);
+    display.drawString(weather_text, CALENDAR_OUTER_X, PORTRAIT_WEATHER_TEXT_Y);
+    display.clearClipRect();
+    display.setTextSize(1.0f);
+    display.drawString(clock_text, CALENDAR_OUTER_X, PORTRAIT_CLOCK_TEXT_Y);
+
+    display.setTextDatum(top_left);
+    display.setFont(&fonts::lvFontMontserrat22);
+    display.drawString(year_text, CALENDAR_OUTER_X, PORTRAIT_YEAR_Y);
+    display.setFont(&fonts::lvFontMontserrat48);
+    display.setTextSize(PORTRAIT_DATE_TEXT_SIZE);
+    const int date_width = display.textWidth(date_text);
+    const int available_width = width - 2 * CALENDAR_OUTER_X;
+    if (date_width > available_width) {
+        display.setTextSize(PORTRAIT_DATE_TEXT_SIZE * available_width / date_width);
+    }
+    display.drawString(date_text, CALENDAR_OUTER_X, PORTRAIT_DATE_Y);
+    display.setTextSize(1.0f);
+    display.setFont(&fonts::lvFontMontserrat28);
+    display.setTextDatum(middle_left);
+    display.drawString(WEEKDAYS[weekday(date.year, date.month, date.date)], CALENDAR_OUTER_X,
+                       PORTRAIT_WEEKDAY_PROGRESS_Y);
+
+    display.setFont(&fonts::lvFontMontserrat22);
+    const int day_x = width - CALENDAR_OUTER_X - display.textWidth(ordinal_text);
+    const int ring_x = day_x - PORTRAIT_RING_LABEL_GAP - PORTRAIT_RING_OUTER_R;
+    display.fillArc(ring_x, PORTRAIT_WEEKDAY_PROGRESS_Y, PORTRAIT_RING_OUTER_R, PORTRAIT_RING_INNER_R, 0.0f, 359.9f,
+                    TFT_DARKGREY);
+    display.fillArc(ring_x, PORTRAIT_WEEKDAY_PROGRESS_Y, PORTRAIT_RING_OUTER_R, PORTRAIT_RING_INNER_R, 270.0f,
+                    270.0f + year_progress * 360.0f, TFT_BLACK);
+    display.setFont(&fonts::FreeSansBold9pt7b);
+    display.setTextSize(PORTRAIT_RING_VALUE_SIZE);
+    display.setTextDatum(middle_center);
+    display.drawString(progress_text, ring_x, PORTRAIT_WEEKDAY_PROGRESS_Y);
+    display.setTextSize(1.0f);
+    display.setFont(&fonts::lvFontMontserrat22);
+    display.setTextDatum(middle_left);
+    display.drawString(ordinal_text, day_x, PORTRAIT_WEEKDAY_PROGRESS_Y);
+
+    drawDailyNoteArea(false);
+    GetHAL().flushDisplay();
+    display.waitDisplay();
+    _has_drawn = true;
+    _weather_dirty = false;
+    _quote_dirty = false;
+    _displayed_clock_minutes = currentCalendarMinutes();
+}
+
+void AppCalendar::drawPhotoTransfer(bool quality_refresh)
+{
+    auto& display = GetHAL().display;
+    const int width = display.width();
+    const int height = display.height();
+
+    display.setEpdMode(quality_refresh ? m5gfx::epd_mode_t::epd_quality : m5gfx::epd_mode_t::epd_fast);
+    display.fillScreen(TFT_WHITE);
+    display.setTextColor(TFT_BLACK, TFT_WHITE);
+
+    for (int x = 36; x < width - 36; x += CALENDAR_DIVIDER_DOT_PITCH) {
+        display.fillRect(x, 88, CALENDAR_DIVIDER_DOT_SIZE, CALENDAR_DIVIDER_DOT_SIZE, TFT_BLACK);
+    }
+
+    const std::uint8_t* logo_start = GetHAL().isLiteModel() ? img_bg_lite_start : img_bg_start;
+    const std::uint8_t* logo_end   = GetHAL().isLiteModel() ? img_bg_lite_end : img_bg_end;
+    display.setClipRect(HOME_LOGO_X, HOME_LOGO_Y, HOME_LOGO_W, HOME_LOGO_H);
+    display.drawPng(logo_start, logo_end - logo_start, HOME_LOGO_X - static_cast<int>(HOME_LOGO_SRC_X * HOME_LOGO_SCALE),
+                    HOME_LOGO_Y - static_cast<int>(HOME_LOGO_SRC_Y * HOME_LOGO_SCALE), 0, 0, 0, 0, HOME_LOGO_SCALE,
+                    HOME_LOGO_SCALE);
+    display.clearClipRect();
+
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.setTextDatum(bottom_left);
+    display.setTextSize(1.0f);
+    display.drawString("PHOTO TRANSFER", 36, 66);
+
+    display.setFont(&fonts::FreeSansBold12pt7b);
+    display.setTextDatum(top_left);
+    display.setTextSize(1.25f);
+    display.drawString("PHOTO MODE", 36, 136);
+    display.setTextSize(1.0f);
+    display.drawString("Wi-Fi receiver will appear here.", 36, 196);
+    display.drawString("Send a photo from your phone", 36, 230);
+    display.drawString("to update this e-paper display.", 36, 258);
+
+    display.setTextDatum(bottom_left);
+    display.setFont(&fonts::lvFontMontserrat24);
+    display.drawString("HOLD BUTTON 1 TO RETURN HOME", 36, height - 34);
+    display.setTextSize(1.0f);
+
+    GetHAL().flushDisplay();
+    display.waitDisplay();
+    _has_drawn = true;
+}
+
 void AppCalendar::drawDailyNoteArea(bool local_refresh)
 {
     auto& display = GetHAL().display;
     const int width = display.width();
-    const int refresh_x = NOTE_AREA_X - 5;
-    const int refresh_w = width - refresh_x - 28;
+    const bool portrait = _orientation == Orientation::Portrait;
+    const int note_x = portrait ? CALENDAR_OUTER_X : NOTE_AREA_X;
+    const int note_y = portrait ? PORTRAIT_NOTE_AREA_Y : NOTE_AREA_Y;
+    const int note_h = portrait ? PORTRAIT_NOTE_AREA_H : NOTE_AREA_H;
+    const int note_header_y = portrait ? PORTRAIT_NOTE_HEADER_Y : SECTION_HEADER_BOTTOM_Y;
+    const int refresh_x = note_x - 5;
+    const int refresh_w = width - refresh_x - (portrait ? 31 : 28);
 
     if (local_refresh) {
         display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
-        display.fillRect(refresh_x, NOTE_AREA_Y, refresh_w, NOTE_AREA_H, TFT_WHITE);
+        display.fillRect(refresh_x, note_y, refresh_w, note_h, TFT_WHITE);
     }
 
     // The year-grid experiment used transparent text so the cells could show
@@ -758,24 +1052,39 @@ void AppCalendar::drawDailyNoteArea(bool local_refresh)
     display.setTextDatum(bottom_left);
     display.setFont(&calendar_fonts::MontserratSemiBold24);
     display.setTextSize(1.0f);
-    display.drawString("DAILY NOTE", NOTE_AREA_X, SECTION_HEADER_BOTTOM_Y);
+    display.drawString("DAILY NOTE", note_x, note_header_y);
 
     display.setTextDatum(top_left);
     display.setFont(&fonts::efontCN_24_b);
     display.setTextSize(NOTE_BODY_TEXT_SIZE);
-    drawWrappedText(display, _quote.empty() ? FALLBACK_QUOTES[0].text : _quote, NOTE_AREA_X, NOTE_TEXT_Y,
-                    width - NOTE_AREA_X - 38, NOTE_LINE_HEIGHT, NOTE_MAX_LINES);
+    const std::string& quote = _quote.empty() ? FALLBACK_QUOTES[0].text : _quote;
+    const int quote_width = width - note_x - (portrait ? CALENDAR_OUTER_X : 38);
+    const int quote_lines = portrait ? drawWrappedText(display, quote, note_x, 0, quote_width, 40, 4, false) : 0;
+    const int quote_y = portrait ? 506 - (quote_lines - 1) * 12 : NOTE_TEXT_Y;
+    drawWrappedText(display, quote, note_x, quote_y, quote_width, portrait ? 40 : NOTE_LINE_HEIGHT,
+                    portrait ? 4 : NOTE_MAX_LINES);
     display.setTextSize(1.0f);
 
     display.setTextDatum(bottom_right);
     // Keep the ASCII separator used by the latest stable layout. The Chinese
     // quote font does not contain the em dash and renders it as a missing-glyph box.
     const std::string source = "- " + (_quote_from.empty() ? std::string("一言") : _quote_from);
-    display.drawString(source.c_str(), width - 38, display.height() - 46);
+    if (portrait) {
+        display.setFont(&fonts::efontCN_24_b);
+        display.setTextSize(22.0f / 24.0f);
+        const int source_width = display.textWidth(source.c_str());
+        const int source_available_width = width - 2 * CALENDAR_OUTER_X;
+        if (source_width > source_available_width) {
+            display.setTextSize((22.0f / 24.0f) * source_available_width / source_width);
+        }
+    }
+    display.drawString(source.c_str(), width - (portrait ? CALENDAR_OUTER_X : 38),
+                       portrait ? display.height() - CALENDAR_OUTER_X : display.height() - 46);
+    display.setTextSize(1.0f);
 
     _quote_dirty = false;
     if (local_refresh) {
-        GetHAL().flushDisplay(refresh_x, NOTE_AREA_Y, refresh_w, NOTE_AREA_H);
+        GetHAL().flushDisplay(refresh_x, note_y, refresh_w, note_h);
         display.waitDisplay();
     }
 }
@@ -787,6 +1096,25 @@ void AppCalendar::drawClockStrip(bool local_refresh)
     std::snprintf(clock_text, sizeof(clock_text), "%02d:%02d", date_time.time.hours, date_time.time.minutes);
 
     auto& display = GetHAL().display;
+    if (_orientation == Orientation::Portrait) {
+        const int refresh_x = CALENDAR_OUTER_X;
+        if (local_refresh) {
+            display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+            display.fillRect(refresh_x, PORTRAIT_CLOCK_Y, 150, PORTRAIT_CLOCK_H, TFT_WHITE);
+        }
+        display.setTextColor(TFT_BLACK, TFT_WHITE);
+        display.setTextDatum(top_left);
+        display.setFont(&fonts::lvFontMontserrat24);
+        display.setTextSize(1.0f);
+        display.drawString(clock_text, CALENDAR_OUTER_X, PORTRAIT_CLOCK_TEXT_Y);
+        _displayed_clock_minutes = currentCalendarMinutes();
+        if (local_refresh) {
+            GetHAL().flushDisplay(refresh_x, PORTRAIT_CLOCK_Y, 150, PORTRAIT_CLOCK_H);
+            display.waitDisplay();
+        }
+        return;
+    }
+
     if (local_refresh) {
         // Fastest is the only SSD1677 waveform that remains a true local
         // refresh. The padded white erase below clears the old glyph edge.
@@ -811,6 +1139,30 @@ void AppCalendar::drawWeatherStrip()
 {
     auto& display = GetHAL().display;
     const int width = display.width();
+    if (_orientation == Orientation::Portrait) {
+        display.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+        display.fillRect(PORTRAIT_WEATHER_X, PORTRAIT_WEATHER_Y, PORTRAIT_WEATHER_W, PORTRAIT_WEATHER_H,
+                         TFT_WHITE);
+        display.setTextColor(TFT_BLACK, TFT_WHITE);
+        display.setTextDatum(top_left);
+        display.setFont(&fonts::lvFontMontserrat24);
+        display.setTextSize(HEADER_TEXT_SIZE);
+        const char* weather_text = _weather.empty() ? "WEATHER OFFLINE" : _weather.c_str();
+        const int weather_width = display.textWidth(weather_text);
+        if (weather_width > PORTRAIT_WEATHER_W) {
+            display.setTextSize(HEADER_TEXT_SIZE * PORTRAIT_WEATHER_W / weather_width);
+        }
+        display.setClipRect(PORTRAIT_WEATHER_X, PORTRAIT_WEATHER_Y, PORTRAIT_WEATHER_W, PORTRAIT_WEATHER_H);
+        display.drawString(weather_text, CALENDAR_OUTER_X, PORTRAIT_WEATHER_TEXT_Y);
+        display.clearClipRect();
+        display.setTextSize(1.0f);
+        GetHAL().flushDisplay(PORTRAIT_WEATHER_X, PORTRAIT_WEATHER_Y, PORTRAIT_WEATHER_W,
+                              PORTRAIT_WEATHER_H);
+        display.waitDisplay();
+        _weather_dirty = false;
+        return;
+    }
+
     const int strip_width = width - WEATHER_STRIP_X - 24;
     if (strip_width <= 0) return;
 

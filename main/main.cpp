@@ -60,7 +60,7 @@ extern "C" void app_main(void)
         mooncake::GetMooncake().installApp(std::make_unique<AppLora>());
     }
     mooncake::GetMooncake().installApp(std::make_unique<AppTfCard>());
-    // Calendar is a global landscape view opened from the dashboard time.
+    // Calendar is a global, orientation-aware view opened from the dashboard time.
     mooncake::GetMooncake().installApp(std::make_unique<AppCalendar>());
 
     // Drive every app through onCreate/onOpen so its initial data joins the
